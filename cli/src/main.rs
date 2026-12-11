@@ -5,7 +5,10 @@ mod model;
 use error::AppError;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpStream, tcp::OwnedReadHalf},
+    net::{
+        TcpStream,
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+    },
 };
 
 #[tokio::main]
@@ -61,7 +64,23 @@ async fn main() -> Result<(), AppError> {
     let data = helper::wincode_serialize(&msg)?;
     writer.write_all(&data).await?;
 
-    loop {}
+    loop {
+        let mut message = String::new();
+
+        println!("enter message:");
+        std::io::stdin().read_line(&mut message)?;
+        let message = message.trim();
+        let m = model::Message {
+            username: username.to_string(),
+            roomname: roomname.to_string(),
+            userid: userid.to_string(),
+            command: model::Commands::Broadcast,
+            message: Some(message.to_string()),
+        };
+        if !message.is_empty() {
+            send_message(&mut writer, &m).await?;
+        }
+    }
 }
 
 async fn listen_server(reader: &mut OwnedReadHalf) -> Result<(), AppError> {
@@ -86,4 +105,10 @@ async fn listen_server(reader: &mut OwnedReadHalf) -> Result<(), AppError> {
             }
         }
     }
+}
+
+async fn send_message(writer: &mut OwnedWriteHalf, msg: &model::Message) -> Result<(), AppError> {
+    let data = helper::wincode_serialize(msg)?;
+    writer.write_all(&data).await?;
+    Ok(())
 }

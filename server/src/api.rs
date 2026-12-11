@@ -1,6 +1,6 @@
 use crate::{error, helper, model};
 use error::AppError;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::mpsc;
 
 impl model::Server {
@@ -28,15 +28,36 @@ impl model::Server {
             }
             s.entry(msg.roomname.clone()).insert_entry(room.clone());
         }
-
+        let server = Arc::clone(&self.server);
         let rm = room.roomname.clone();
-        let s_clone = self.clone();
+
         tokio::spawn(async move {
             while let Some(message) = room_rx.recv().await {
                 println!("room_tx: {message:?}");
 
-                if let Err(e) = model::Server::room_broadcast(&s_clone, message, rm.to_string()).await {
-                    eprintln!("{e}");
+                let s = server.lock().await;
+
+                match s.get(&rm) {
+                    Some(r) => {
+                        for user_tx in r.users.values() {
+                            match user_tx.try_send(message.clone()) {
+                                Ok(()) => {}
+
+                                Err(mpsc::error::TrySendError::Full(_)) => {
+                                    eprintln!("room/user_tx channel full");
+                                }
+
+                                Err(mpsc::error::TrySendError::Closed(_)) => {
+                                    eprintln!("room/user_tx channel closed");
+                                }
+                            }
+                        }
+                    }
+
+                    None => {
+                        eprintln!("Room no longer exists: {rm}");
+                        break;
+                    }
                 }
             }
         });
@@ -73,25 +94,57 @@ impl model::Server {
         Ok(())
     }
 
-    pub async fn room_broadcast(&self, msg: Vec<u8>, roomname: String) -> Result<(), AppError> {
+    pub async fn room_broadcast(&self, msg: model::Message) -> Result<(), AppError> {
         let mut s = self.server.lock().await;
-        if !s.contains_key(&roomname) {
+        if !s.contains_key(&msg.roomname) {
             return Err(AppError::DataNotFound);
         }
 
-        let room = s.get_mut(&roomname).ok_or(AppError::DataNotFound)?;
-        for (_, user_tx) in &room.users {
-            match user_tx.try_send(msg.clone()) {
-                Ok(_) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    eprintln!("room/user_tx channel full");
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    eprintln!("room/user_tx channel closed");
-                }
-            }
+        let room = s.get_mut(&msg.roomname).ok_or(AppError::DataNotFound)?;
+
+        let d = helper::wincode_serialize(&msg)?;
+        if let Err(e) = room.tx.try_send(d) {
+            eprintln!("join_tx error: {e}");
         }
 
         Ok(())
     }
-}
+
+     pub async fn remove_user(&self, userid: String, username: String) -> Result<(), AppError> {
+        let mut s = self.server.lock().await;
+
+        let mut empty_rooms = Vec::new();
+        let mut notifications = Vec::new();
+
+        for (roomname, room) in s.iter_mut() {
+            if room.users.remove(&userid).is_some() {
+                let m = format!("{userid} aka {username} left from {roomname}");
+
+                let msg = model::Message {
+                    username: "server".to_string(),
+                    userid: userid.clone(),
+                    roomname: roomname.clone(),
+                    command: model::Commands::Broadcast,
+                    message: Some(m),
+                };
+
+                notifications.push(msg);
+            }
+
+            if room.users.is_empty() {
+                empty_rooms.push(roomname.clone());
+            }
+        }
+
+        for roomname in empty_rooms {
+            s.remove(&roomname);
+            println!("{roomname} deleted!");
+        }
+        drop(s);
+
+        for msg in notifications {
+            self.room_broadcast(msg).await?;
+        }
+
+        Ok(())
+    }}
