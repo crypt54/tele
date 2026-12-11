@@ -10,4 +10,10 @@ pub enum AppError {
 
     #[error("wincode write error")]
     WincodeWriteError(#[from] wincode::error::WriteError),
+
+    #[error("room exists")]
+    RoomExists,
+
+    #[error("data not found")]
+    DataNotFound,
 }

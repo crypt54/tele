@@ -18,7 +18,7 @@ pub struct Message {
     pub message: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Room {
     pub admin: String,
     pub roomname: String,
